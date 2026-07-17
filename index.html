@@ -1,0 +1,950 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Wobble Golf</title>
+<style>
+  html, body { margin:0; padding:0; overflow:hidden; height:100%; background:#cfc4ee;
+    font-family: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #c { display:block; width:100%; height:100%; cursor:crosshair; }
+  .hud {
+    position:fixed; top:14px; left:16px; z-index:5; pointer-events:none;
+    background:rgba(30,25,60,0.55); color:#fff; padding:10px 16px; border-radius:14px;
+    backdrop-filter: blur(6px); font-size:14px; line-height:1.5; letter-spacing:.2px;
+    box-shadow:0 4px 18px rgba(40,20,80,.25);
+  }
+  .hud b { font-size:16px; }
+  .hud .dim { opacity:.75 }
+  #msg {
+    position:fixed; top:22%; left:50%; transform:translateX(-50%); z-index:6; pointer-events:none;
+    color:#fff; font-size:34px; font-weight:800; text-shadow:0 3px 14px rgba(60,30,120,.55);
+    opacity:0; transition:opacity .35s ease; text-align:center; white-space:nowrap;
+  }
+  #tip {
+    position:fixed; bottom:14px; left:50%; transform:translateX(-50%); z-index:5; pointer-events:none;
+    background:rgba(30,25,60,0.45); color:#fff; padding:7px 14px; border-radius:12px;
+    font-size:12.5px; opacity:.9; backdrop-filter: blur(6px); white-space:nowrap;
+  }
+  .overlay {
+    position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center;
+    background:radial-gradient(ellipse at 50% 40%, rgba(90,70,160,.25), rgba(50,35,100,.55));
+    backdrop-filter: blur(4px);
+  }
+  .card {
+    background:rgba(255,255,255,.92); border-radius:22px; padding:34px 44px; text-align:center;
+    box-shadow:0 20px 60px rgba(40,20,90,.35); color:#3a2f5e; max-width:480px;
+  }
+  .card h1 { margin:0 0 6px; font-size:40px; letter-spacing:-.5px; }
+  .card h2 { margin:0 0 10px; font-size:28px; }
+  .card p  { margin:8px 0; font-size:15px; line-height:1.6; }
+  .card .controls { text-align:left; display:inline-block; margin:10px 0 6px; font-size:14px; line-height:1.9; }
+  .card .controls span { display:inline-block; background:#efe9ff; border-radius:7px; padding:1px 8px; margin-right:8px; font-weight:700; font-size:12.5px; }
+  .btn {
+    margin-top:16px; border:0; cursor:pointer; font-family:inherit;
+    background:linear-gradient(135deg,#8f7bf0,#e77fb8); color:#fff; font-size:17px; font-weight:700;
+    padding:12px 34px; border-radius:14px; box-shadow:0 8px 22px rgba(120,80,200,.4);
+    transition:transform .12s ease;
+  }
+  .btn:hover { transform:scale(1.05); }
+  table.score { margin:12px auto 0; border-collapse:collapse; font-size:14px; }
+  table.score td, table.score th { padding:3px 12px; }
+  table.score th { color:#8a7bb8; font-weight:600; border-bottom:1px solid #d9d0f2; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="hud" id="hud"></div>
+<div id="msg"></div>
+<div id="tip">Move mouse — swing noodle &nbsp;·&nbsp; Right-drag — orbit &nbsp;·&nbsp; Scroll — zoom &nbsp;·&nbsp; <b>Space</b> — lift club &nbsp;·&nbsp; <b>R</b> — reset ball (+1)</div>
+
+<div class="overlay" id="startOverlay">
+  <div class="card">
+    <h1>🍜 Wobble Golf</h1>
+    <p>Golf, except your club is a physics-simulated <b>wet noodle</b>.<br>Flick it. Whip it. Regret it.</p>
+    <div class="controls">
+      <span>MOUSE</span> drag the noodle handle — fast flicks whip hard<br>
+      <span>RIGHT-DRAG</span> orbit camera &nbsp; <span>SCROLL</span> zoom<br>
+      <span>SPACE</span> hold to lift the club out of the way<br>
+      <span>R</span> reset ball to last spot (+1 stroke)
+    </div>
+    <p style="font-size:13px;color:#5aa8c8">Walls are holograms — your noodle swings right through them, but the ball bounces off.</p>
+    <p class="dim" style="font-size:12.5px;color:#8a7bb8">Best played on desktop with a mouse.</p>
+    <button class="btn" id="startBtn">Tee off</button>
+  </div>
+</div>
+
+<div class="overlay hidden" id="doneOverlay">
+  <div class="card">
+    <h2 id="doneTitle">In the cup!</h2>
+    <p id="doneText"></p>
+    <div id="doneScore"></div>
+    <button class="btn" id="doneBtn">Next hole</button>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+/* ============================================================
+   Vertical gradient ("height") fog — patch three's fog chunks
+   ============================================================ */
+const C_TOP    = new THREE.Color(0x86a8e7);   // sky top
+const C_HORIZ  = new THREE.Color(0xcfc4ee);   // horizon / distance fog
+const C_BOTTOM = new THREE.Color(0xf2b6cf);   // the pink void below
+
+THREE.ShaderChunk.fog_pars_vertex = `
+#ifdef USE_FOG
+  varying float vFogDepth;
+  varying float vFogWorldY;
+#endif`;
+THREE.ShaderChunk.fog_vertex = `
+#ifdef USE_FOG
+  vFogDepth = - mvPosition.z;
+  vFogWorldY = (modelMatrix * vec4( transformed, 1.0 )).y;
+#endif`;
+THREE.ShaderChunk.fog_pars_fragment = `
+#ifdef USE_FOG
+  uniform vec3 fogColor;
+  varying float vFogDepth;
+  varying float vFogWorldY;
+  #ifdef FOG_EXP2
+    uniform float fogDensity;
+  #else
+    uniform float fogNear;
+    uniform float fogFar;
+  #endif
+#endif`;
+THREE.ShaderChunk.fog_fragment = `
+#ifdef USE_FOG
+  float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
+  float hFactor = 1.0 - smoothstep( -15.0, 2.5, vFogWorldY );   // denser the lower you go
+  vec3 vFogColor = mix( fogColor, vec3(${C_BOTTOM.r.toFixed(4)}, ${C_BOTTOM.g.toFixed(4)}, ${C_BOTTOM.b.toFixed(4)}), hFactor );
+  float f = clamp( fogFactor + hFactor * 0.92, 0.0, 1.0 );
+  gl_FragColor.rgb = mix( gl_FragColor.rgb, vFogColor, f );
+#endif`;
+
+/* ============================================================
+   Renderer / scene / camera
+   ============================================================ */
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(C_HORIZ, 26, 80);
+
+const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.1, 900);
+
+/* Sky dome — vertical gradient */
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(400, 32, 24),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite:false, fog:false,
+    uniforms: { cTop:{value:C_TOP}, cHoriz:{value:C_HORIZ}, cBottom:{value:C_BOTTOM} },
+    vertexShader: `varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    fragmentShader: `
+      varying vec3 vP; uniform vec3 cTop; uniform vec3 cHoriz; uniform vec3 cBottom;
+      void main(){
+        float h = normalize(vP).y;
+        vec3 c = mix(cBottom, cHoriz, smoothstep(-0.55, 0.03, h));
+        c = mix(c, cTop, smoothstep(0.03, 0.55, h));
+        gl_FragColor = vec4(c, 1.0);
+      }`
+  })
+);
+sky.frustumCulled = false;
+scene.add(sky);
+
+/* Lights */
+scene.add(new THREE.HemisphereLight(0xd6e4ff, 0xf2c4d8, 0.85));
+const sun = new THREE.DirectionalLight(0xfff2e0, 1.5);
+sun.position.set(12, 22, 8);
+sun.target.position.set(0, 0, -8);
+scene.add(sun.target);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -24; sun.shadow.camera.right = 24;
+sun.shadow.camera.top = 24;   sun.shadow.camera.bottom = -24;
+sun.shadow.camera.far = 80;
+sun.shadow.bias = -0.0005;
+scene.add(sun);
+
+/* Ambient floating rocks (decor) */
+const rockGroup = new THREE.Group();
+{
+  const geo = new THREE.IcosahedronGeometry(1, 0);
+  const mat = new THREE.MeshStandardMaterial({ color:0xd8c8ee, roughness:0.9, flatShading:true });
+  for (let i=0;i<14;i++){
+    const m = new THREE.Mesh(geo, mat);
+    const a = Math.random()*Math.PI*2, rr = 18+Math.random()*26;
+    m.position.set(Math.cos(a)*rr, -6+Math.random()*16, -8+Math.sin(a)*rr);
+    m.scale.setScalar(0.5+Math.random()*1.6);
+    m.rotation.set(Math.random()*3, Math.random()*3, Math.random()*3);
+    m.userData.bob = { y:m.position.y, s:0.4+Math.random()*0.6, p:Math.random()*6 };
+    rockGroup.add(m);
+  }
+}
+scene.add(rockGroup);
+
+/* ============================================================
+   Materials
+   ============================================================ */
+const MAT = {
+  felt : new THREE.MeshStandardMaterial({ color:0x5fc878, roughness:0.95 }),
+  felt2: new THREE.MeshStandardMaterial({ color:0x54ba6e, roughness:0.95 }),
+  wall : new THREE.MeshStandardMaterial({ color:0xf6f1e4, roughness:0.85 }),
+  skirt: new THREE.MeshStandardMaterial({ color:0xcbb49e, roughness:1, flatShading:true, side:THREE.DoubleSide }),
+  obst : new THREE.MeshStandardMaterial({ color:0xe77fb8, roughness:0.7 }),
+  pole : new THREE.MeshStandardMaterial({ color:0xf6f1e4, roughness:0.6 }),
+  flag : new THREE.MeshStandardMaterial({ color:0xf05a7e, roughness:0.7, side:THREE.DoubleSide }),
+  noodle: new THREE.MeshStandardMaterial({ color:0xf7d154, roughness:0.55 }),
+  head : new THREE.MeshStandardMaterial({ color:0xef9f3d, roughness:0.5 }),
+  grip : new THREE.MeshStandardMaterial({ color:0x6d5bd0, roughness:0.6 }),
+  ball : new THREE.MeshStandardMaterial({ color:0xfffdf6, roughness:0.35 }),
+  hole : new THREE.MeshBasicMaterial({ color:0x241d3a }),
+  rim  : new THREE.MeshBasicMaterial({ color:0xeef7ee }),
+  tee  : new THREE.MeshStandardMaterial({ color:0x8fd9ff, roughness:0.8 }),
+};
+
+/* Hologram material for walls — noodle phases through, ball bounces off */
+const holoMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  uniforms: { uTime: { value: 0 } },
+  vertexShader: `
+    varying vec3 vW; varying vec3 vN;
+    void main(){
+      vW = (modelMatrix * vec4(position, 1.0)).xyz;
+      vN = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.0);
+    }`,
+  fragmentShader: `
+    uniform float uTime; varying vec3 vW; varying vec3 vN;
+    void main(){
+      vec3 vd = normalize(cameraPosition - vW);
+      float fres = pow(1.0 - abs(dot(normalize(vN), vd)), 1.8);
+      float scan = 0.5 + 0.5 * sin(vW.y * 26.0 - uTime * 2.5);
+      float flicker = 0.95 + 0.05 * sin(uTime * 17.0 + vW.x * 3.0);
+      vec3 col = mix(vec3(0.35, 0.85, 1.0), vec3(0.85, 1.0, 1.0), fres);
+      float a = (0.16 + scan * 0.10 + fres * 0.45) * flicker;
+      gl_FragColor = vec4(col, a);
+    }`
+});
+
+/* ============================================================
+   Level infrastructure
+   ============================================================ */
+const levelGroup = new THREE.Group();
+scene.add(levelGroup);
+let colliders = [];   // { pos, half, quat, invQuat, linVel, angVel, rest, mesh?, update? }
+let dynamics  = [];
+
+function makeCollider(pos, size, euler, rest=0.4){
+  const q = new THREE.Quaternion().setFromEuler(euler || new THREE.Euler());
+  return {
+    pos: pos.clone(),
+    half: new THREE.Vector3(size.x/2, size.y/2, size.z/2),
+    quat: q, invQuat: q.clone().invert(),
+    linVel: new THREE.Vector3(), angVel: new THREE.Vector3(),
+    rest
+  };
+}
+
+function addBox(x,y,z, w,h,d, mat, { rx=0, ry=0, rest=0.4, shadow=true, holo=false } = {}){
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat);
+  mesh.position.set(x,y,z);
+  mesh.rotation.set(rx,ry,0);
+  mesh.castShadow = shadow && !holo; mesh.receiveShadow = !holo;
+  levelGroup.add(mesh);
+  const c = makeCollider(mesh.position, {x:w,y:h,z:d}, new THREE.Euler(rx,ry,0), rest);
+  c.mesh = mesh;
+  c.noNoodle = holo;         // hologram: club phases through, ball still bounces
+  colliders.push(c);
+  return c;
+}
+
+/* skirt: tapered rocky underside so islands read as floating */
+function addSkirt(x, topY, z, w, d, depth = 7){
+  const w2=w*0.52, d2=d*0.52;
+  const verts = new Float32Array([
+    -w/2,0,-d/2,   w/2,0,-d/2,   w/2,0,d/2,   -w/2,0,d/2,      // top ring
+    -w2/2,-depth,-d2/2, w2/2,-depth,-d2/2, w2/2,-depth,d2/2, -w2/2,-depth,d2/2 // bottom ring
+  ]);
+  const idx = [0,4,5, 0,5,1,  1,5,6, 1,6,2,  2,6,7, 2,7,3,  3,7,4, 3,4,0,  4,7,6, 4,6,5];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(verts,3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, MAT.skirt);
+  m.position.set(x, topY, z);
+  levelGroup.add(m);
+}
+
+let feltFlip = false;
+function ground(x,z,w,d, y=0){
+  feltFlip = !feltFlip;
+  addBox(x, y-0.25, z, w, 0.5, d, feltFlip?MAT.felt:MAT.felt2, { rest:0.25, shadow:false });
+  addSkirt(x, y-0.5, z, w, d, 6+Math.random()*3);
+}
+function wall(x,z,w,d, { ry=0, base=0, h=0.7 } = {}){
+  addBox(x, base+h/2, z, w, h, d, holoMat, { ry, rest:0.55, holo:true });
+}
+function ramp(x, zStart, zEnd, w, y0, y1, rails=true){
+  const horiz = Math.abs(zStart - zEnd);
+  const A = Math.atan2(y1 - y0, horiz) * (zEnd < zStart ? 1 : -1);
+  const len = Math.hypot(horiz, y1-y0) + 0.45;
+  const midY = (y0+y1)/2, midZ = (zStart+zEnd)/2;
+  const n = new THREE.Vector3(0,1,0).applyEuler(new THREE.Euler(A,0,0));
+  addBox(x, midY - n.y*0.25, midZ - n.z*0.25, w, 0.5, len, MAT.felt, { rx:A, rest:0.25, shadow:false });
+  if (rails){
+    addBox(x-w/2+0.15, midY + n.y*0.3, midZ + n.z*0.3, 0.3, 0.7, len, holoMat, { rx:A, rest:0.55, holo:true });
+    addBox(x+w/2-0.15, midY + n.y*0.3, midZ + n.z*0.3, 0.3, 0.7, len, holoMat, { rx:A, rest:0.55, holo:true });
+  }
+}
+function windmill(x,z, base=0, omega=1.7){
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12,0.16,2.4,10), MAT.pole);
+  pole.position.set(x, base+1.2, z); pole.castShadow = true;
+  levelGroup.add(pole);
+  const paddle = new THREE.Mesh(new THREE.BoxGeometry(4.2,0.85,0.32), MAT.obst);
+  paddle.position.set(x, base+0.45, z); paddle.castShadow = true;
+  levelGroup.add(paddle);
+  const c = makeCollider(paddle.position, {x:4.2,y:0.85,z:0.32}, new THREE.Euler(), 0.7);
+  c.mesh = paddle;
+  c.update = (t)=>{
+    const a = t*omega;
+    c.quat.setFromEuler(new THREE.Euler(0,a,0));
+    c.invQuat.copy(c.quat).invert();
+    c.angVel.set(0,omega,0);
+    paddle.quaternion.copy(c.quat);
+  };
+  colliders.push(c); dynamics.push(c);
+}
+function slider(x,z, base, amp, speed, phase=0){
+  const m = new THREE.Mesh(new THREE.BoxGeometry(1.4,0.8,0.9), MAT.obst);
+  m.castShadow = true; levelGroup.add(m);
+  const c = makeCollider(new THREE.Vector3(x,base+0.4,z), {x:1.4,y:0.8,z:0.9}, new THREE.Euler(), 0.8);
+  c.mesh = m;
+  c.update = (t)=>{
+    c.pos.x = x + amp*Math.sin(t*speed + phase);
+    c.linVel.set(amp*speed*Math.cos(t*speed + phase), 0, 0);
+    m.position.copy(c.pos);
+  };
+  colliders.push(c); dynamics.push(c);
+}
+function holeAndFlag(x, y, z){
+  const cup = new THREE.Mesh(new THREE.CircleGeometry(0.55, 28), MAT.hole);
+  cup.rotation.x = -Math.PI/2; cup.position.set(x, y+0.013, z);
+  levelGroup.add(cup);
+  const rim = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.66, 28), MAT.rim);
+  rim.rotation.x = -Math.PI/2; rim.position.set(x, y+0.012, z);
+  levelGroup.add(rim);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035,0.035,1.7,8), MAT.pole);
+  pole.position.set(x, y+0.85, z); pole.castShadow = true;
+  levelGroup.add(pole);
+  const flagGeo = new THREE.BufferGeometry();
+  flagGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+    0,1.65,0,  0,1.25,0,  0.72,1.45,0
+  ]),3));
+  flagGeo.computeVertexNormals();
+  const flag = new THREE.Mesh(flagGeo, MAT.flag);
+  flag.position.set(x, y, z);
+  levelGroup.add(flag);
+}
+function teePad(x,y,z){
+  const m = new THREE.Mesh(new THREE.CircleGeometry(0.5, 24), MAT.tee);
+  m.rotation.x = -Math.PI/2; m.position.set(x, y+0.012, z);
+  levelGroup.add(m);
+}
+
+/* ============================================================
+   Level definitions
+   ============================================================ */
+const LEVELS = [
+  { name:"First Contact", par:2, tee:[0,2], hole:[0,0,-11], build(){
+      ground(0,-5, 5,18);
+      wall(-2.65,-5, 0.3,18.6); wall(2.65,-5, 0.3,18.6);
+      wall(0,-14.15, 5.9,0.3);  wall(0,4.15, 5.9,0.3);
+  }},
+  { name:"Dogleg", par:3, tee:[0,2], hole:[8,0,-9], build(){
+      ground(0,-4, 4,14);
+      ground(4,-9, 12,4);
+      wall(-2.15,-4, 0.3,14.6);
+      wall(0,3.15, 4.6,0.3);
+      wall(2.15,-1.85, 0.3,10.3);
+      wall(6.15,-6.85, 8.3,0.3);
+      wall(10.15,-9, 0.3,4.6);
+      wall(4,-11.15, 12.9,0.3);
+      wall(-1.3,-10.3, 2.6,0.3, { ry:Math.PI/4 });   // corner kicker
+  }},
+  { name:"The Ramp", par:3, tee:[0,3], hole:[0,1.6,-12.5], build(){
+      ground(0,0, 4.5,9);
+      wall(-2.4,0, 0.3,9.6); wall(2.4,0, 0.3,9.6);
+      wall(0,4.65, 5.1,0.3);
+      ramp(0, -4.4, -8.5, 4.5, 0, 1.6);
+      ground(0,-11.5, 4.5,6.4, 1.6);
+      wall(-2.4,-11.5, 0.3,6.4, { base:1.6 }); wall(2.4,-11.5, 0.3,6.4, { base:1.6 });
+      wall(0,-14.85, 5.1,0.3, { base:1.6 });
+  }},
+  { name:"Windmill", par:3, tee:[0,2.5], hole:[0,0,-11.5], build(){
+      ground(0,-5, 5.5,18);
+      wall(-2.9,-5, 0.3,18.6); wall(2.9,-5, 0.3,18.6);
+      wall(0,-14.15, 6.4,0.3); wall(0,4.15, 6.4,0.3);
+      wall(-2.45,-4.5, 0.7,0.3); wall(2.45,-4.5, 0.7,0.3);
+      windmill(0,-4.5, 0, 1.7);
+  }},
+  { name:"Island Hop", par:4, tee:[0,2.5], hole:[0,0,-15], build(){
+      ground(0,1, 4.5,6);
+      wall(-2.4,1, 0.3,6); wall(2.4,1, 0.3,6); wall(0,4.15, 5.1,0.3);
+      ground(0,-6.8, 3.8,5.6);
+      ground(0,-14.3, 4.5,5.6);
+      wall(-2.4,-14.3, 0.3,5.6); wall(2.4,-14.3, 0.3,5.6); wall(0,-17.25, 5.1,0.3);
+  }},
+  { name:"The Gauntlet", par:5, tee:[0,3], hole:[0,0.4,-18.5], build(){
+      ground(0,-2, 3.2,12);
+      wall(-1.75,-2, 0.3,12.6); wall(1.75,-2, 0.3,12.6); wall(0,4.15, 3.8,0.3);
+      slider(0,-1, 0, 1.1, 2.3, 0);
+      slider(0,-5, 0, 1.1, 2.9, 2.1);
+      ramp(0, -8, -11, 3.2, 0, 1.2);
+      ground(0,-12.6, 3.2,3.6, 1.2);
+      wall(-1.75,-12.6, 0.3,3.6, { base:1.2 }); wall(1.75,-12.6, 0.3,3.6, { base:1.2 });
+      ground(0,-18.5, 4.6,4.2, 0.4);
+      wall(-2.45,-18.5, 0.3,4.2, { base:0.4 }); wall(2.45,-18.5, 0.3,4.2, { base:0.4 });
+      wall(0,-20.7, 5.2,0.3, { base:0.4 });
+  }},
+];
+
+/* ============================================================
+   Ball
+   ============================================================ */
+const BALL_R = 0.34;
+const ball = {
+  pos: new THREE.Vector3(), vel: new THREE.Vector3(),
+  mesh: new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 24, 18), MAT.ball),
+  grounded: false, safePos: new THREE.Vector3(), safeTimer: 0
+};
+ball.mesh.castShadow = true;
+scene.add(ball.mesh);
+
+/* ============================================================
+   The Noodle (verlet rope)
+   ============================================================ */
+const N_PARTS = 11, SEG_LEN = 0.21;   // shorter, stiffer noodle
+const NOODLE_R = 0.115, TIP_R = 0.3;
+const parts = [], prevs = [];
+for (let i=0;i<N_PARTS;i++){ parts.push(new THREE.Vector3(0, 3-i*SEG_LEN, 2)); prevs.push(parts[i].clone()); }
+
+const handle = new THREE.Vector3(0,3,4);       // pinned particle target
+const handleTarget = new THREE.Vector3(0,3,4);
+
+const noodleMesh = new THREE.Mesh(new THREE.BufferGeometry(), MAT.noodle);
+noodleMesh.castShadow = true;
+scene.add(noodleMesh);
+const headMesh = new THREE.Mesh(new THREE.SphereGeometry(TIP_R, 18, 14), MAT.head);
+headMesh.castShadow = true;
+scene.add(headMesh);
+const gripMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.14,0.14,0.55,12), MAT.grip);
+gripMesh.castShadow = true;
+scene.add(gripMesh);
+
+/* ============================================================
+   Audio
+   ============================================================ */
+let actx = null;
+function ensureAudio(){
+  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === 'suspended') actx.resume();
+}
+function tone(freq, dur=0.15, type='sine', vol=0.18, slide=0){
+  if (!actx) return;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.value = freq;
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30,freq+slide), actx.currentTime+dur);
+  g.gain.setValueAtTime(vol, actx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime+dur);
+  o.connect(g).connect(actx.destination);
+  o.start(); o.stop(actx.currentTime+dur+0.02);
+}
+const sfx = {
+  hit: (p)=> tone(90+p*26, 0.12, 'triangle', Math.min(0.3, 0.1+p*0.03), -40),
+  wallTap: ()=> tone(220, 0.05, 'sine', 0.06),
+  hole: ()=>{ tone(523,0.12,'sine',0.2); setTimeout(()=>tone(659,0.12,'sine',0.2),110); setTimeout(()=>tone(784,0.25,'sine',0.22),220); },
+  splash: ()=> tone(300, 0.5, 'sawtooth', 0.12, -260),
+};
+
+/* ============================================================
+   Game state
+   ============================================================ */
+const hud = document.getElementById('hud');
+const msgEl = document.getElementById('msg');
+const startOverlay = document.getElementById('startOverlay');
+const doneOverlay = document.getElementById('doneOverlay');
+let state = 'start';           // start | play | sinking | done | gameover
+let levelIdx = 0, strokes = 0, totalStrokes = 0;
+const scorecard = [];
+let simTime = 0, lastStrokeT = -9, sinkT = 0;
+let holePos = new THREE.Vector3(), teePos = new THREE.Vector3();
+let msgTimer = null;
+
+function showMsg(text, ms=1600){
+  msgEl.innerHTML = text;
+  msgEl.style.opacity = 1;
+  clearTimeout(msgTimer);
+  msgTimer = setTimeout(()=> msgEl.style.opacity = 0, ms);
+}
+function updateHUD(){
+  const L = LEVELS[levelIdx];
+  hud.innerHTML = `<b>Hole ${levelIdx+1} · ${L.name}</b><br>
+    Par ${L.par} &nbsp;·&nbsp; Strokes <b>${strokes}</b> &nbsp;<span class="dim">·&nbsp; Total ${totalStrokes + strokes}</span>`;
+}
+
+/* Camera orbit */
+let camYaw = 0, camPitch = 0.5, camDist = 10.5;
+const camTarget = new THREE.Vector3();
+
+function loadLevel(i){
+  levelIdx = i;
+  // clear old
+  while (levelGroup.children.length){
+    const m = levelGroup.children.pop();
+    levelGroup.remove(m);
+    if (m.geometry) m.geometry.dispose();
+  }
+  colliders = []; dynamics = []; feltFlip = false;
+  const L = LEVELS[i];
+  L.build();
+  holePos.set(L.hole[0], L.hole[1], L.hole[2]);
+  holeAndFlag(...L.hole);
+  teePos.set(L.tee[0], BALL_R + 0.02, L.tee[1]);
+  teePad(L.tee[0], 0, L.tee[1]);
+  ball.pos.copy(teePos); ball.vel.set(0,0,0);
+  ball.safePos.copy(teePos);
+  ball.mesh.scale.setScalar(1);
+  strokes = 0; lastStrokeT = -9;
+  // reset noodle above tee
+  for (let k=0;k<N_PARTS;k++){ parts[k].set(teePos.x, teePos.y+2.2-k*SEG_LEN, teePos.z+1.2); prevs[k].copy(parts[k]); }
+  handle.copy(parts[0]); handleTarget.copy(parts[0]);
+  // camera faces the hole from behind the tee
+  camYaw = Math.atan2(teePos.x-holePos.x, teePos.z-holePos.z);
+  camPitch = 0.52; camDist = 10.5;
+  camTarget.copy(ball.pos);
+  updateHUD();
+  showMsg(`Hole ${i+1} — ${L.name} <span style="font-size:22px;opacity:.85">(Par ${L.par})</span>`, 2100);
+  state = 'play';
+}
+
+/* ============================================================
+   Input
+   ============================================================ */
+const ndc = new THREE.Vector2(0, -0.4);
+const raycaster = new THREE.Raycaster();
+let orbiting = false, lastMX = 0, lastMY = 0, liftClub = false;
+let groundRef = 0;
+
+addEventListener('mousemove', e=>{
+  ndc.set((e.clientX/innerWidth)*2-1, -(e.clientY/innerHeight)*2+1);
+  if (orbiting){
+    camYaw   -= (e.clientX-lastMX)*0.0055;
+    camPitch = Math.min(1.25, Math.max(0.12, camPitch + (e.clientY-lastMY)*0.004));
+    lastMX = e.clientX; lastMY = e.clientY;
+  }
+});
+addEventListener('mousedown', e=>{
+  ensureAudio();
+  if (e.button===2){ orbiting = true; lastMX = e.clientX; lastMY = e.clientY; }
+});
+addEventListener('mouseup', e=>{ if (e.button===2) orbiting = false; });
+addEventListener('contextmenu', e=> e.preventDefault());
+addEventListener('wheel', e=>{
+  camDist = Math.min(19, Math.max(5, camDist + e.deltaY*0.008));
+}, { passive:true });
+addEventListener('keydown', e=>{
+  if (e.code==='Space'){ liftClub = true; e.preventDefault(); }
+  if (e.code==='KeyR' && state==='play'){
+    strokes++; updateHUD();
+    ball.pos.copy(ball.safePos); ball.pos.y += 0.05; ball.vel.set(0,0,0);
+    showMsg('Reset (+1)', 1100);
+  }
+});
+addEventListener('keyup', e=>{ if (e.code==='Space') liftClub = false; });
+addEventListener('resize', ()=>{
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+document.getElementById('startBtn').onclick = ()=>{
+  ensureAudio();
+  startOverlay.classList.add('hidden');
+  loadLevel(0);
+};
+document.getElementById('doneBtn').onclick = ()=>{
+  ensureAudio();
+  doneOverlay.classList.add('hidden');
+  if (state === 'gameover'){
+    totalStrokes = 0; scorecard.length = 0;
+    loadLevel(0);
+  } else {
+    loadLevel(levelIdx+1);
+  }
+};
+
+/* ============================================================
+   Physics helpers
+   ============================================================ */
+const _l = new THREE.Vector3(), _cl = new THREE.Vector3(), _d = new THREE.Vector3(),
+      _n = new THREE.Vector3(), _rel = new THREE.Vector3(), _vObs = new THREE.Vector3(),
+      _cp = new THREE.Vector3(), _t = new THREE.Vector3();
+
+/* Sphere-vs-OBB. Returns true & fills out {n, pen, vObs} on hit. */
+function sphereBox(p, r, c, out){
+  _l.copy(p).sub(c.pos).applyQuaternion(c.invQuat);
+  _cl.set(
+    Math.max(-c.half.x, Math.min(c.half.x, _l.x)),
+    Math.max(-c.half.y, Math.min(c.half.y, _l.y)),
+    Math.max(-c.half.z, Math.min(c.half.z, _l.z))
+  );
+  _d.copy(_l).sub(_cl);
+  const d2 = _d.lengthSq();
+  let pen, hit = false;
+  if (d2 > 1e-12){
+    const dist = Math.sqrt(d2);
+    if (dist < r){ _n.copy(_d).divideScalar(dist); pen = r - dist; hit = true; }
+  } else {
+    // center inside the box: exit along the axis of least penetration
+    const px = c.half.x - Math.abs(_l.x), py = c.half.y - Math.abs(_l.y), pz = c.half.z - Math.abs(_l.z);
+    if (px <= py && px <= pz)      _n.set(Math.sign(_l.x)||1, 0, 0), pen = px + r;
+    else if (py <= px && py <= pz) _n.set(0, Math.sign(_l.y)||1, 0), pen = py + r;
+    else                           _n.set(0, 0, Math.sign(_l.z)||1), pen = pz + r;
+    hit = true;
+  }
+  if (!hit) return false;
+  _n.applyQuaternion(c.quat);
+  out.nx=_n.x; out.ny=_n.y; out.nz=_n.z; out.pen = pen;
+  // obstacle surface velocity at contact
+  _cp.copy(p).addScaledVector(_n, -r).sub(c.pos);
+  _vObs.copy(c.angVel).cross(_cp).add(c.linVel);
+  out.vx=_vObs.x; out.vy=_vObs.y; out.vz=_vObs.z;
+  return true;
+}
+const hitOut = {};
+
+/* ============================================================
+   Simulation step (fixed dt)
+   ============================================================ */
+const FIXED = 1/120;
+const GRAV = -19;
+const MAX_SPEED = 26;
+
+function step(dt){
+  simTime += dt;
+  for (const c of dynamics) c.update(simTime);
+
+  /* --- handle follows target --- */
+  const k = 1 - Math.pow(0.000012, dt);   // very snappy but continuous
+  handle.lerp(handleTarget, k);
+
+  /* --- noodle verlet --- */
+  for (let i=1;i<N_PARTS;i++){
+    const p = parts[i], pv = prevs[i];
+    const vx = (p.x-pv.x)*0.986, vy = (p.y-pv.y)*0.986, vz = (p.z-pv.z)*0.986;
+    pv.copy(p);
+    p.x += vx;
+    p.y += vy + GRAV*1.1*dt*dt;
+    p.z += vz;
+  }
+  // the club end is heavy: extra gravity keeps it dragging along the course
+  if (!liftClub){
+    for (let i=N_PARTS-2;i<N_PARTS;i++) parts[i].y += GRAV*3.5*dt*dt;
+  }
+  parts[0].copy(handle);
+  prevs[0].copy(handle);
+
+  const ITER = 7;
+  for (let it=0; it<ITER; it++){
+    parts[0].copy(handle);
+    for (let i=0;i<N_PARTS-1;i++){
+      const a = parts[i], b = parts[i+1];
+      _d.copy(b).sub(a);
+      const dl = _d.length() || 1e-6;
+      const diff = (dl - SEG_LEN)/dl;
+      if (i===0){ b.addScaledVector(_d, -diff); }
+      else { a.addScaledVector(_d, diff*0.5); b.addScaledVector(_d, -diff*0.5); }
+    }
+    // bend stiffness: second-neighbor springs straighten the noodle → springy wobble, not floppy rope
+    for (let i=0;i<N_PARTS-2;i++){
+      const a = parts[i], b = parts[i+2];
+      _d.copy(b).sub(a);
+      const dl = _d.length() || 1e-6, rest2 = SEG_LEN*1.94;
+      if (dl < rest2){
+        const diff = (dl - rest2)/dl * 0.42;
+        if (i===0){ b.addScaledVector(_d, -diff); }
+        else { a.addScaledVector(_d, diff*0.5); b.addScaledVector(_d, -diff*0.5); }
+      }
+    }
+    // particle collisions vs level (lets you slap the ground; holo walls are skipped)
+    for (let i=1;i<N_PARTS;i++){
+      const r = (i===N_PARTS-1) ? TIP_R*0.9 : NOODLE_R+0.02;
+      for (const c of colliders){
+        if (c.noNoodle) continue;
+        if (sphereBox(parts[i], r, c, hitOut)){
+          parts[i].x += hitOut.nx*hitOut.pen;
+          parts[i].y += hitOut.ny*hitOut.pen;
+          parts[i].z += hitOut.nz*hitOut.pen;
+          // friction: drag prev toward pos
+          prevs[i].lerp(parts[i], 0.12);
+        }
+      }
+    }
+  }
+  if (!liftClub){
+    // tip hugs the course: it can drop freely but can only rise slowly (no flying overhead)
+    const maxRise = 1.2*dt;
+    for (let i=N_PARTS-2;i<N_PARTS;i++){
+      const vy = parts[i].y - prevs[i].y;
+      if (vy > maxRise) prevs[i].y = parts[i].y - maxRise;
+    }
+  }
+
+  /* --- noodle -> ball impact --- */
+  if (state==='play'){
+    for (let i=2;i<N_PARTS;i++){
+      const isTip = i >= N_PARTS-2;
+      const r = (isTip?TIP_R:NOODLE_R) + BALL_R;
+      _d.copy(ball.pos).sub(parts[i]);
+      const d2 = _d.lengthSq();
+      if (d2 < r*r && d2 > 1e-9){
+        const dist = Math.sqrt(d2);
+        _n.copy(_d).divideScalar(dist);
+        // particle velocity
+        _t.copy(parts[i]).sub(prevs[i]).divideScalar(dt);
+        _rel.copy(_t).sub(ball.vel);
+        const vn = _rel.dot(_n);
+        // separate
+        ball.pos.addScaledVector(_n, (r-dist)*0.65);
+        parts[i].addScaledVector(_n, -(r-dist)*0.35);
+        if (vn > 0){
+          const kk = isTip ? 1.12 : 0.7;
+          ball.vel.addScaledVector(_n, vn*kk);
+          ball.vel.y += Math.min(2.4, vn*0.06);        // satisfying pop
+          // recoil on noodle
+          prevs[i].addScaledVector(_n, vn*dt*0.7);
+          // stroke accounting
+          if (vn > 0.4 && simTime - lastStrokeT > 1.15){
+            lastStrokeT = simTime;
+            if (ball.vel.lengthSq() < 90) ball.safeTimer = 0;
+            strokes++; updateHUD();
+            sfx.hit(Math.min(8, vn));
+          } else if (vn > 2.5){
+            sfx.hit(Math.min(8, vn)*0.5);
+          }
+        }
+      }
+    }
+  }
+
+  /* --- ball --- */
+  if (state==='play'){
+    ball.vel.y += GRAV*dt;
+    if (ball.vel.length() > MAX_SPEED) ball.vel.setLength(MAX_SPEED);
+    ball.pos.addScaledVector(ball.vel, dt);
+    ball.grounded = false;
+
+    for (const c of colliders){
+      if (sphereBox(ball.pos, BALL_R, c, hitOut)){
+        _n.set(hitOut.nx, hitOut.ny, hitOut.nz);
+        ball.pos.addScaledVector(_n, hitOut.pen);
+        _vObs.set(hitOut.vx, hitOut.vy, hitOut.vz);
+        _rel.copy(ball.vel).sub(_vObs);
+        const vn = _rel.dot(_n);
+        if (vn < 0){
+          // tangential part (before bounce) for friction
+          _t.copy(_rel).addScaledVector(_n, -vn);
+          ball.vel.addScaledVector(_n, -vn*(1+c.rest));
+          const fr = _n.y > 0.5 ? 0.015 : 0.03;
+          ball.vel.addScaledVector(_t, -Math.min(0.4, -vn*fr));
+          if (_n.y < 0.5 && -vn > 2) sfx.wallTap();
+        }
+        if (_n.y > 0.5) ball.grounded = true;
+      }
+    }
+
+    if (ball.grounded){
+      // rolling resistance
+      const f = Math.max(0, 1 - 1.5*dt);
+      ball.vel.x *= f; ball.vel.z *= f;
+      const sp = Math.hypot(ball.vel.x, ball.vel.z);
+      if (sp < 0.6){ ball.vel.x *= (1-6*dt); ball.vel.z *= (1-6*dt); }
+      if (sp < 0.06 && Math.abs(ball.vel.y) < 0.5){ ball.vel.x = 0; ball.vel.z = 0; }
+      // remember safe spot
+      ball.safeTimer += dt;
+      if (sp < 0.5 && ball.safeTimer > 0.4){ ball.safePos.copy(ball.pos); ball.safeTimer = 0; }
+    } else {
+      ball.safeTimer = 0;
+    }
+
+    /* hole capture */
+    const hx = ball.pos.x-holePos.x, hz = ball.pos.z-holePos.z;
+    const hDist = Math.hypot(hx,hz);
+    const nearSurface = Math.abs(ball.pos.y - (holePos.y+BALL_R)) < 0.35;
+    if (hDist < 0.55 && nearSurface){
+      const sp = ball.vel.length();
+      if (sp < 7){
+        state = 'sinking'; sinkT = 0; ball.vel.set(0,0,0); sfx.hole();
+      } else if (hDist < 0.4){
+        ball.vel.y += 2.2; sfx.wallTap();   // lip out — too hot
+      }
+    }
+
+    /* fell into the void */
+    if (ball.pos.y < -14){
+      strokes++; updateHUD();
+      sfx.splash();
+      showMsg('Into the void! <span style="font-size:22px">(+1)</span>', 1500);
+      ball.pos.copy(ball.safePos); ball.pos.y += 0.05;
+      ball.vel.set(0,0,0);
+    }
+  }
+
+  /* ball spin visual */
+  if (ball.vel.lengthSq() > 0.001){
+    const axis = _t.set(ball.vel.z, 0, -ball.vel.x).normalize();
+    ball.mesh.rotateOnWorldAxis(axis, ball.vel.length()*dt/BALL_R);
+  }
+}
+
+/* ============================================================
+   Sinking animation + level complete
+   ============================================================ */
+function updateSink(dt){
+  sinkT += dt;
+  const t = Math.min(1, sinkT/0.55);
+  ball.pos.x += (holePos.x-ball.pos.x)*0.25;
+  ball.pos.z += (holePos.z-ball.pos.z)*0.25;
+  ball.pos.y = holePos.y + BALL_R - t*t*1.1;
+  ball.mesh.scale.setScalar(1 - t*0.5);
+  if (sinkT > 0.8) levelComplete();
+}
+const SCORE_NAMES = { "-3":"Albatross!!", "-2":"Eagle!!", "-1":"Birdie!", "0":"Par", "1":"Bogey", "2":"Double bogey" };
+function levelComplete(){
+  const L = LEVELS[levelIdx];
+  totalStrokes += strokes;
+  scorecard[levelIdx] = strokes;
+  const diff = strokes - L.par;
+  const name = strokes===1 ? "HOLE IN ONE!!!" : (SCORE_NAMES[String(diff)] || (diff>0?`+${diff}`:`${diff}`));
+  const last = levelIdx === LEVELS.length-1;
+  document.getElementById('doneTitle').textContent = name;
+  document.getElementById('doneText').innerHTML =
+    `<b>${L.name}</b> in <b>${strokes}</b> stroke${strokes===1?'':'s'} (par ${L.par}).`;
+  if (last){
+    state = 'gameover';
+    const totalPar = LEVELS.reduce((s,l)=>s+l.par,0);
+    const d = totalStrokes - totalPar;
+    let rows = LEVELS.map((l,i)=>
+      `<tr><td>${i+1}. ${l.name}</td><td>${l.par}</td><td><b>${scorecard[i]}</b></td></tr>`).join('');
+    document.getElementById('doneScore').innerHTML =
+      `<table class="score"><tr><th>Hole</th><th>Par</th><th>You</th></tr>${rows}
+       <tr><td><b>Total</b></td><td><b>${totalPar}</b></td><td><b>${totalStrokes}</b></td></tr></table>
+       <p style="margin-top:12px"><b>${ d<0 ? d+" under par — the noodle respects you." : d===0 ? "Even par. Suspiciously competent." : "+"+d+" over par. The noodle won this round."}</b></p>`;
+    document.getElementById('doneBtn').textContent = 'Play again';
+  } else {
+    state = 'done';
+    document.getElementById('doneScore').innerHTML = '';
+    document.getElementById('doneBtn').textContent = 'Next hole';
+  }
+  doneOverlay.classList.remove('hidden');
+}
+
+/* ============================================================
+   Rendering the noodle
+   ============================================================ */
+const curvePts = parts.map(p=>p.clone());
+function renderNoodle(){
+  for (let i=0;i<N_PARTS;i++) curvePts[i].copy(parts[i]);
+  const curve = new THREE.CatmullRomCurve3(curvePts);
+  const g = new THREE.TubeGeometry(curve, 36, NOODLE_R, 8, false);
+  noodleMesh.geometry.dispose();
+  noodleMesh.geometry = g;
+  headMesh.position.copy(parts[N_PARTS-1]);
+  gripMesh.position.copy(parts[0]);
+  _d.copy(parts[1]).sub(parts[0]).normalize();
+  gripMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0), _d);
+}
+
+/* ============================================================
+   Main loop
+   ============================================================ */
+const clock = new THREE.Clock();
+let acc = 0;
+const plane = new THREE.Plane(new THREE.Vector3(0,1,0), 0);
+const planeHit = new THREE.Vector3();
+
+function frame(){
+  requestAnimationFrame(frame);
+  let dt = Math.min(0.05, clock.getDelta());
+
+  if (state==='play' || state==='sinking'){
+    /* mouse -> handle target on a floating plane above the green */
+    groundRef += (Math.max(ball.pos.y, -0.5) - groundRef) * Math.min(1, dt*4);
+    const planeY = groundRef + (liftClub ? 4.2 : 1.15);
+    plane.constant = -planeY;
+    raycaster.setFromCamera(ndc, camera);
+    if (raycaster.ray.intersectPlane(plane, planeHit)){
+      // keep the handle within reach of the ball
+      _d.set(planeHit.x-ball.pos.x, 0, planeHit.z-ball.pos.z);
+      const dl = _d.length();
+      if (dl > 7) _d.multiplyScalar(7/dl);
+      handleTarget.set(ball.pos.x+_d.x, planeY, ball.pos.z+_d.z);
+    }
+
+    acc += dt;
+    let steps = 0;
+    while (acc >= FIXED && steps < 6){
+      step(FIXED);                                  // noodle always simulates; ball only in 'play'
+      if (state==='sinking') updateSink(FIXED);
+      acc -= FIXED; steps++;
+    }
+    if (steps===6) acc = 0;
+  }
+
+  /* camera follows ball */
+  const ty = Math.max(ball.pos.y, holePos.y - 2, -2);
+  _t.set(ball.pos.x, ty, ball.pos.z);
+  camTarget.lerp(_t, Math.min(1, dt*5));
+  const cp = Math.cos(camPitch), sp = Math.sin(camPitch);
+  camera.position.set(
+    camTarget.x + Math.sin(camYaw)*cp*camDist,
+    camTarget.y + sp*camDist,
+    camTarget.z + Math.cos(camYaw)*cp*camDist
+  );
+  camera.lookAt(camTarget.x, camTarget.y+0.6, camTarget.z);
+  sky.position.copy(camera.position);
+
+  /* decor bobbing */
+  const t = performance.now()*0.001;
+  holoMat.uniforms.uTime.value = t;
+  for (const r of rockGroup.children){
+    r.position.y = r.userData.bob.y + Math.sin(t*r.userData.bob.s + r.userData.bob.p)*0.5;
+    r.rotation.y += dt*0.05;
+  }
+
+  ball.mesh.position.copy(ball.pos);
+  renderNoodle();
+  renderer.render(scene, camera);
+}
+
+/* show hole 1 behind the start screen */
+loadLevel(0);
+state = 'start';
+msgEl.style.opacity = 0;
+frame();
+</script>
+</body>
+</html>
