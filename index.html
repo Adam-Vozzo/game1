@@ -2,12 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>Wobble Golf</title>
 <style>
   html, body { margin:0; padding:0; overflow:hidden; height:100%; background:#cfc4ee;
-    font-family: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", sans-serif; }
-  #c { display:block; width:100%; height:100%; cursor:crosshair; }
+    font-family: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", sans-serif;
+    overscroll-behavior:none; -webkit-tap-highlight-color:transparent; }
+  #c { display:block; width:100%; height:100%; cursor:crosshair; touch-action:none; }
   .hud {
     position:fixed; top:14px; left:16px; z-index:5; pointer-events:none;
     background:rgba(30,25,60,0.55); color:#fff; padding:10px 16px; border-radius:14px;
@@ -51,6 +52,30 @@
   table.score td, table.score th { padding:3px 12px; }
   table.score th { color:#8a7bb8; font-weight:600; border-bottom:1px solid #d9d0f2; }
   .hidden { display:none !important; }
+  #mobileUI {
+    position:fixed; right:max(12px, env(safe-area-inset-right)); bottom:max(58px, env(safe-area-inset-bottom));
+    z-index:5; display:none; flex-direction:column; gap:12px;
+  }
+  body.touch #mobileUI { display:flex; }
+  .mbtn {
+    width:66px; height:66px; border-radius:50%; border:0; font-family:inherit;
+    background:rgba(30,25,60,0.55); color:#fff; font-size:12px; font-weight:700; line-height:1.25;
+    backdrop-filter:blur(6px); box-shadow:0 4px 18px rgba(40,20,80,.25);
+    touch-action:none; user-select:none; -webkit-user-select:none; cursor:pointer;
+  }
+  .mbtn:active, .mbtn.held { background:rgba(120,80,200,.75); }
+  .mbtn .ico { display:block; font-size:20px; }
+  @media (max-width:600px){
+    .hud { top:10px; left:10px; padding:8px 12px; font-size:12.5px; }
+    .hud b { font-size:14px; }
+    #msg { font-size:24px; white-space:normal; width:92vw; }
+    #tip { white-space:normal; text-align:center; max-width:calc(100vw - 110px);
+      left:12px; transform:none; bottom:max(12px, env(safe-area-inset-bottom)); }
+    .card { padding:24px 22px; max-width:88vw; }
+    .card h1 { font-size:30px; }
+    .card h2 { font-size:24px; }
+    .card .controls { font-size:13px; }
+  }
 </style>
 </head>
 <body>
@@ -60,18 +85,23 @@
 <div id="msg"></div>
 <div id="tip">Move mouse — swing noodle &nbsp;·&nbsp; Right-drag — orbit &nbsp;·&nbsp; Scroll — zoom &nbsp;·&nbsp; <b>Space</b> — lift club &nbsp;·&nbsp; <b>R</b> — reset ball (+1)</div>
 
+<div id="mobileUI">
+  <button class="mbtn" id="liftBtn"><span class="ico">🖐</span>Lift</button>
+  <button class="mbtn" id="resetBtn"><span class="ico">↺</span>+1</button>
+</div>
+
 <div class="overlay" id="startOverlay">
   <div class="card">
     <h1>🍜 Wobble Golf</h1>
     <p>Golf, except your club is a physics-simulated <b>wet noodle</b>.<br>Flick it. Whip it. Regret it.</p>
-    <div class="controls">
+    <div class="controls" id="controlsList">
       <span>MOUSE</span> drag the noodle handle — fast flicks whip hard<br>
       <span>RIGHT-DRAG</span> orbit camera &nbsp; <span>SCROLL</span> zoom<br>
       <span>SPACE</span> hold to lift the club out of the way<br>
       <span>R</span> reset ball to last spot (+1 stroke)
     </div>
     <p style="font-size:13px;color:#5aa8c8">Walls are holograms — your noodle swings right through them, but the ball bounces off.</p>
-    <p class="dim" style="font-size:12.5px;color:#8a7bb8">Best played on desktop with a mouse.</p>
+    <p class="dim" style="font-size:12.5px;color:#8a7bb8" id="platformNote">Best played on desktop with a mouse.</p>
     <button class="btn" id="startBtn">Tee off</button>
   </div>
 </div>
@@ -565,13 +595,15 @@ addEventListener('contextmenu', e=> e.preventDefault());
 addEventListener('wheel', e=>{
   camDist = Math.min(19, Math.max(5, camDist + e.deltaY*0.008));
 }, { passive:true });
+function resetBall(){
+  if (state !== 'play') return;
+  strokes++; updateHUD();
+  ball.pos.copy(ball.safePos); ball.pos.y += 0.05; ball.vel.set(0,0,0);
+  showMsg('Reset (+1)', 1100);
+}
 addEventListener('keydown', e=>{
   if (e.code==='Space'){ liftClub = true; e.preventDefault(); }
-  if (e.code==='KeyR' && state==='play'){
-    strokes++; updateHUD();
-    ball.pos.copy(ball.safePos); ball.pos.y += 0.05; ball.vel.set(0,0,0);
-    showMsg('Reset (+1)', 1100);
-  }
+  if (e.code==='KeyR') resetBall();
 });
 addEventListener('keyup', e=>{ if (e.code==='Space') liftClub = false; });
 addEventListener('resize', ()=>{
@@ -579,6 +611,78 @@ addEventListener('resize', ()=>{
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
+
+/* --- Touch: one finger swings the noodle, two fingers orbit + pinch-zoom --- */
+const IS_TOUCH = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+let touchMode = null;                    // 'club' | 'camera' — locked until all fingers lift
+let lastTX = 0, lastTY = 0, lastPinch = 0;
+
+function setNdcFromTouch(t){
+  ndc.set((t.clientX/innerWidth)*2-1, -(t.clientY/innerHeight)*2+1);
+}
+function twoFinger(touches){
+  const a = touches[0], b = touches[1];
+  return {
+    x: (a.clientX+b.clientX)/2, y: (a.clientY+b.clientY)/2,
+    d: Math.hypot(a.clientX-b.clientX, a.clientY-b.clientY)
+  };
+}
+canvas.addEventListener('touchstart', e=>{
+  e.preventDefault(); ensureAudio();
+  if (e.touches.length >= 2){
+    touchMode = 'camera';                // second finger always hands control to the camera
+    const c = twoFinger(e.touches);
+    lastTX = c.x; lastTY = c.y; lastPinch = c.d;
+  } else if (touchMode === null){
+    touchMode = 'club';
+    setNdcFromTouch(e.touches[0]);
+  }
+}, { passive:false });
+canvas.addEventListener('touchmove', e=>{
+  e.preventDefault();
+  if (touchMode === 'club' && e.touches.length === 1){
+    setNdcFromTouch(e.touches[0]);
+  } else if (touchMode === 'camera' && e.touches.length >= 2){
+    const c = twoFinger(e.touches);
+    camYaw   -= (c.x-lastTX)*0.0055;
+    camPitch  = Math.min(1.25, Math.max(0.12, camPitch + (c.y-lastTY)*0.004));
+    if (lastPinch > 0) camDist = Math.min(19, Math.max(5, camDist * lastPinch/c.d));
+    lastTX = c.x; lastTY = c.y; lastPinch = c.d;
+  }
+}, { passive:false });
+function onTouchEnd(e){
+  e.preventDefault();
+  if (e.touches.length === 0) touchMode = null;
+  else if (touchMode === 'camera' && e.touches.length >= 2){
+    const c = twoFinger(e.touches);      // re-anchor so the camera doesn't jump
+    lastTX = c.x; lastTY = c.y; lastPinch = c.d;
+  }
+}
+canvas.addEventListener('touchend', onTouchEnd, { passive:false });
+canvas.addEventListener('touchcancel', onTouchEnd, { passive:false });
+
+/* On-screen buttons stand in for Space / R on touch devices */
+const liftBtn = document.getElementById('liftBtn');
+const resetBtn = document.getElementById('resetBtn');
+liftBtn.addEventListener('touchstart', e=>{
+  e.preventDefault(); ensureAudio(); liftClub = true; liftBtn.classList.add('held');
+}, { passive:false });
+const liftOff = e=>{ e.preventDefault(); liftClub = false; liftBtn.classList.remove('held'); };
+liftBtn.addEventListener('touchend', liftOff, { passive:false });
+liftBtn.addEventListener('touchcancel', liftOff, { passive:false });
+resetBtn.addEventListener('touchstart', e=>{ e.preventDefault(); ensureAudio(); resetBall(); }, { passive:false });
+
+if (IS_TOUCH){
+  document.body.classList.add('touch');
+  document.getElementById('tip').innerHTML =
+    'Drag — swing noodle &nbsp;·&nbsp; Two fingers — orbit &nbsp;·&nbsp; Pinch — zoom';
+  document.getElementById('controlsList').innerHTML =
+    `<span>DRAG</span> one finger swings the noodle — fast flicks whip hard<br>
+     <span>TWO FINGERS</span> drag to orbit the camera<br>
+     <span>PINCH</span> zoom in and out<br>
+     <span>🖐</span> hold to lift the club &nbsp; <span>↺</span> reset ball (+1 stroke)`;
+  document.getElementById('platformNote').textContent = 'Tip: rotate to landscape for the best view.';
+}
 
 document.getElementById('startBtn').onclick = ()=>{
   ensureAudio();
